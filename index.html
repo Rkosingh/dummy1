@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Heading Cam</title>
+<style>
+/* VOICE: field instrument, calm, legible in sunlight
+   IDEA: a surveyor's compass laid over the viewfinder
+   PICTURE: the live camera with a dial that turns with you
+   COLOUR and TYPE: black glass, white ticks, red north, amber lubber line; system sans
+   LAYOUT: full-screen camera, readout on top, controls at the bottom */
+:root{--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:15px/1.4 system-ui,-apple-system,Roboto,sans-serif;overflow:hidden}
+#cv{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+.top{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;background:linear-gradient(#000c,#0000);display:flex;justify-content:space-between;gap:10px;align-items:flex-start;pointer-events:none}
+.big{font-size:38px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.big small{font-size:18px;font-weight:600;margin-left:6px;opacity:.85}
+.sub{font-size:13px;opacity:.85;margin-top:4px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 9px;border-radius:99px;background:#0009;white-space:nowrap}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--warn)}
+.raw{text-align:right;font-size:12.5px;line-height:1.5;font-variant-numeric:tabular-nums}
+.bar{position:fixed;left:0;right:0;bottom:0;padding:10px 10px calc(env(safe-area-inset-bottom) + 12px);background:linear-gradient(#0000,#000d 35%);display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+button{font:600 15px system-ui,sans-serif;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid #fff4;background:#ffffff1f;color:#fff}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+button.rec{background:#dc2626;border-color:#dc2626}
+button[disabled]{opacity:.4}
+#start{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:#0b0f14;text-align:center}
+#start h1{font-size:30px;margin:0 0 8px}
+#start p{max-width:34em;opacity:.85;margin:0 auto 18px}
+#start button{background:#fff;color:#000;font-size:17px;padding:0 26px}
+#msg{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:#000c;padding:12px 16px;border-radius:12px;max-width:88vw;text-align:center;display:none}
+dialog{background:#111;color:#fff;border:1px solid #333;border-radius:14px;max-width:92vw}
+dialog input{font-size:16px;width:7em;padding:8px;border-radius:8px;border:1px solid #555;background:#000;color:#fff}
+dialog label{display:block;margin:10px 0 4px}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div class="top" id="hud" hidden>
+  <div>
+    <div class="big" id="hd">--<small id="card"></small></div>
+    <div class="sub" id="src">North not set yet</div>
+  </div>
+  <div class="raw">
+    <div class="pill"><span class="dot" id="dot"></span><span id="magst">compass: waiting</span></div>
+    <div id="rawc">raw compass: --</div>
+    <div id="diff">compass − gyro: --</div>
+  </div>
+</div>
+
+<div class="bar" id="bar" hidden>
+  <button id="bNorth">Camera faces north now</button>
+  <button id="bCompass">Set north from compass</button>
+  <button id="bSet">Settings</button>
+  <button id="bRec" class="rec">● Record</button>
+</div>
+
+<div id="msg"></div>
+
+<div id="start">
+  <div>
+    <h1>Heading Cam</h1>
+    <p>Live camera with a compass that follows the gyroscope, so nearby metal can't swing it. Set north once, then turn or walk around: the dial shows which way the back camera faces.</p>
+    <button id="go">Start camera &amp; sensors</button>
+    <p class="sub" id="err" style="margin-top:16px"></p>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <strong>Settings</strong>
+    <label for="decl">Magnetic declination (° east +). Bengaluru ≈ −1.3</label>
+    <input id="decl" type="number" step="0.1" value="0">
+    <label><input id="auto" type="checkbox" checked style="width:auto"> Auto-correct gyro drift with clean compass readings</label>
+    <label for="known">Or type the heading the camera faces now (°)</label>
+    <input id="known" type="number" step="0.1" placeholder="e.g. 90">
+    <div style="margin-top:14px;display:flex;gap:8px"><button value="ok">Apply</button><button value="cancel">Close</button></div>
+  </form>
+</dialog>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d');
+const video=document.createElement('video');video.playsInline=true;video.muted=true;
+const D=Math.PI/180,wrap=a=>((a%360)+360)%360,sdiff=(a,b)=>((a-b+540)%360)-180;
+const PTS=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+let gyroH=null,compH=null,offset=null,offSrc='',tilt=false,usingFallback=false;
+const deltas=[];             // recent (compass − gyro) samples {t,d}
+let magState='waiting',base=null;   // base: slow-moving clean (compass − gyro)
+
+// camera direction (heading) from a device->world rotation matrix (ENU world)
+function headingFromQuat(q){
+  const [x,y,z,w]=q;
+  // third column of R = device Z axis in world; camera looks along −Z
+  const r02=2*(x*z+y*w), r12=2*(y*z-x*w), r22=1-2*(x*x+y*y);
+  let vx=-r02,vy=-r12; tilt=Math.abs(r22)>0.9;
+  if(tilt){ // phone flat: use top edge (device +Y) instead
+    vx=2*(x*y-z*w); vy=1-2*(x*x+z*z);
+  }
+  return wrap(Math.atan2(vx,vy)/D);
+}
+function eulerToQuat(a,b,g){ // W3C deviceorientation ZXY
+  const _x=b*D/2,_y=g*D/2,_z=a*D/2,cX=Math.cos(_x),cY=Math.cos(_y),cZ=Math.cos(_z),sX=Math.sin(_x),sY=Math.sin(_y),sZ=Math.sin(_z);
+  return [sX*cY*cZ-cX*sY*sZ, cX*sY*cZ+sX*cY*sZ, cX*cY*sZ+sX*sY*cZ, cX*cY*cZ-sX*sY*sZ];
+}
+
+function onGyro(h){gyroH=h;}
+function onCompass(h){
+  compH=wrap(h+(+$('decl').value||0));
+  if(gyroH==null) return;
+  const t=performance.now(); deltas.push({t,d:sdiff(compH,gyroH)});
+  while(deltas.length&&t-deltas[0].t>1500) deltas.shift();
+  judgeCompass();
+}
+function circStats(arr){
+  let s=0,c=0; for(const v of arr){s+=Math.sin(v*D);c+=Math.cos(v*D);}
+  const n=arr.length,R=Math.hypot(s,c)/n;
+  return {mean:wrap(Math.atan2(s,c)/D),sd:Math.sqrt(-2*Math.log(Math.max(R,1e-9)))/D};
+}
+function judgeCompass(){
+  if(deltas.length<8){magState='waiting';return;}
+  const st=circStats(deltas.map(o=>o.d));
+  if(st.sd>3){magState='unstable';return;}
+  if(base==null) base=st.mean;
+  if(Math.abs(sdiff(st.mean,base))>6){magState='disturbed';return;}
+  magState='clean'; base=wrap(base+0.02*sdiff(st.mean,base));
+  // gentle drift correction only from clean, agreeing compass data
+  if(magState==='clean'&&offset!=null&&$('auto').checked&&offSrc!=='manual'){
+    offset=wrap(offset+0.01*sdiff(st.mean,offset));
+  }
+}
+
+async function startSensors(){
+  if('RelativeOrientationSensor' in window){
+    try{
+      const rel=new RelativeOrientationSensor({frequency:60,referenceFrame:'device'});
+      rel.onreading=()=>onGyro(headingFromQuat(rel.quaternion));
+      rel.onerror=e=>note('Gyro sensor error: '+e.error.name);
+      rel.start();
+      const abs=new AbsoluteOrientationSensor({frequency:30,referenceFrame:'device'});
+      abs.onreading=()=>onCompass(headingFromQuat(abs.quaternion));
+      abs.onerror=e=>{$('magst').textContent='compass unavailable';};
+      abs.start();
+      return;
+    }catch(e){}
+  }
+  // fallback (iOS / older browsers)
+  usingFallback=true;
+  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){
+    const p=await DeviceOrientationEvent.requestPermission(); if(p!=='granted') throw new Error('Motion permission denied');
+  }
+  addEventListener('deviceorientation',e=>{
+    if(e.alpha==null) return;
+    const h=headingFromQuat(eulerToQuat(e.alpha,e.beta,e.gamma));
+    onGyro(h);
+    if(e.webkitCompassHeading!=null) onCompass(e.webkitCompassHeading);
+  });
+  addEventListener('deviceorientationabsolute',e=>{
+    if(e.alpha!=null) onCompass(headingFromQuat(eulerToQuat(e.alpha,e.beta,e.gamma)));
+  });
+}
+
+function heading(){return gyroH==null||offset==null?null:wrap(gyroH+offset);}
+
+// ---- drawing ----
+function dial(x,y,R,h){
+  ctx.save();ctx.translate(x,y);
+  ctx.fillStyle='rgba(10,10,10,.55)';ctx.beginPath();ctx.arc(0,0,R*1.08,0,7);ctx.fill();
+  ctx.strokeStyle='#eee';ctx.lineWidth=R*.012;ctx.beginPath();ctx.arc(0,0,R,0,7);ctx.stroke();
+  ctx.rotate(-(h??0)*D);
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  for(let a=0;a<360;a+=10){
+    const L=a%30?R*.06:R*.13;ctx.save();ctx.rotate(a*D);
+    ctx.lineWidth=a%30?R*.01:R*.018;ctx.beginPath();ctx.moveTo(0,-R);ctx.lineTo(0,-R+L);ctx.stroke();
+    const lab={0:'N',90:'E',180:'S',270:'W'}[a];
+    if(lab){ctx.fillStyle=a?'#fff':'#ff4d4d';ctx.font=`700 ${R*.2}px system-ui`;ctx.fillText(lab,0,-R*.7);}
+    else if(a%30===0){ctx.fillStyle='#ddd';ctx.font=`${R*.11}px system-ui`;ctx.fillText(a,0,-R*.72);}
+    ctx.restore();
+  }
+  ctx.strokeStyle='#ff4d4d';ctx.lineWidth=R*.03;ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(0,-R*.5);ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle='#fbbf24';ctx.beginPath();ctx.moveTo(x,y-R*1.2);ctx.lineTo(x-R*.09,y-R*1.02);ctx.lineTo(x+R*.09,y-R*1.02);ctx.fill();
+  ctx.beginPath();ctx.arc(x,y,R*.03,0,7);ctx.fill();
+}
+const log=[];let rec=null,chunks=[],recT0=0;
+function frame(){
+  const W=video.videoWidth,H=video.videoHeight;
+  if(W&&H){
+    if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;}
+    ctx.drawImage(video,0,0,W,H);
+    const h=heading(),R=Math.min(W,H)*.2;
+    dial(W/2,H-R*1.45,R,h);
+    if(h!=null){
+      ctx.fillStyle='#fff';ctx.font=`700 ${R*.28}px system-ui`;ctx.textAlign='center';
+      ctx.fillText(`${h.toFixed(1)}° ${PTS[Math.round(h/22.5)%16]}`,W/2,H-R*2.85);
+    }
+    if(rec){log.push([((performance.now()-recT0)/1000).toFixed(3),h==null?'':h.toFixed(2),gyroH==null?'':gyroH.toFixed(2),compH==null?'':compH.toFixed(2),magState,offSrc,tilt?1:0].join(','));}
+  }
+  hud();requestAnimationFrame(frame);
+}
+function hud(){
+  const h=heading();
+  $('hd').firstChild.nodeValue=h==null?'--':h.toFixed(1)+'°';
+  $('card').textContent=h==null?'':PTS[Math.round(h/22.5)%16];
+  $('src').textContent=offset==null?'Point at north and tap “Camera faces north now”, or use the compass':
+    `north set by ${offSrc}${tilt?' · phone flat: using top edge':''}`;
+  $('rawc').textContent='raw compass: '+(compH==null?'--':compH.toFixed(1)+'°');
+  const st=deltas.length?circStats(deltas.map(o=>o.d)):null;
+  $('diff').textContent='compass − app: '+(st&&offset!=null?sdiff(st.mean,offset).toFixed(1)+'°':'--');
+  const map={clean:['var(--ok)','compass clean'],unstable:['var(--bad)','compass unstable (ignored)'],disturbed:['var(--bad)','compass disturbed (ignored)'],waiting:['var(--warn)','compass: waiting']};
+  const [c,t]=map[magState]||map.waiting;$('dot').style.background=c;$('magst').textContent=t;
+}
+function note(t,ms=2600){const m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(note.t);note.t=setTimeout(()=>m.style.display='none',ms);}
+
+// ---- controls ----
+$('bNorth').onclick=()=>{if(gyroH==null)return note('Sensors not ready yet');offset=wrap(-gyroH);offSrc='manual';note('North locked to this direction');};
+$('bCompass').onclick=()=>{
+  if(compH==null)return note('No compass data on this device');
+  note('Hold still for 2 seconds…',2200);
+  const t0=performance.now(),samples=[];
+  const iv=setInterval(()=>{
+    if(compH!=null&&gyroH!=null) samples.push(sdiff(compH,gyroH));
+    if(performance.now()-t0>2000){
+      clearInterval(iv);
+      const st=circStats(samples);
+      if(samples.length<10||st.sd>2.5) note(`Compass too unsteady (±${st.sd.toFixed(1)}°). Move away from metal and try again.`,4000);
+      else{offset=st.mean;offSrc='compass';note(`North set from compass (±${st.sd.toFixed(1)}°)`);}
+    }
+  },50);
+};
+$('bSet').onclick=()=>{$('known').value='';$('dlg').showModal();};
+$('dlg').addEventListener('close',()=>{
+  if($('dlg').returnValue!=='ok')return;
+  const k=parseFloat($('known').value);
+  if(!isNaN(k)&&gyroH!=null){offset=wrap(k-gyroH);offSrc='manual';note(`Camera heading set to ${k}°`);}
+});
+function save(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},4000);}
+$('bRec').onclick=()=>{
+  if(rec){rec.stop();return;}
+  const types=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm'];
+  const type=types.find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t));
+  if(!type)return note('Recording not supported in this browser');
+  chunks=[];log.length=0;log.push('time_s,heading_deg,gyro_raw_deg,compass_raw_deg,compass_state,north_source,phone_flat');
+  rec=new MediaRecorder(cv.captureStream(30),{mimeType:type,videoBitsPerSecond:6e6});
+  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  rec.onstop=()=>{
+    const stamp=new Date().toISOString().replace(/[:.]/g,'-').slice(0,19),ext=type.includes('mp4')?'mp4':'webm';
+    save(new Blob(chunks,{type}),`headingcam_${stamp}.${ext}`);
+    save(new Blob([log.join('\n')],{type:'text/csv'}),`headingcam_${stamp}.csv`);
+    rec=null;$('bRec').textContent='● Record';note('Saved video + heading log');
+  };
+  recT0=performance.now();rec.start(1000);$('bRec').textContent='■ Stop';
+};
+
+$('go').onclick=async()=>{
+  $('err').textContent='';
+  try{
+    if(!window.isSecureContext) throw new Error('This page must be opened over https.');
+    await startSensors();
+    const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}}});
+    video.srcObject=s;await video.play();
+    $('start').remove();$('hud').hidden=false;$('bar').hidden=false;
+    requestAnimationFrame(frame);
+    setTimeout(()=>{if(gyroH==null)note('No motion sensor readings. Check that motion sensors are allowed for this site.',5000);},2500);
+  }catch(e){
+    const tips={
+      NotAllowedError:'Camera permission was refused. Tap the icon left of the address bar → Permissions → Camera: Allow, and check Android Settings → Apps → Chrome → Permissions → Camera. If you opened this inside another app (Claude, WhatsApp, Files), open the link in Chrome itself.',
+      SecurityError:'Camera blocked because the page is not on https. Open the https link in Chrome.',
+      NotFoundError:'No camera found.',
+      NotReadableError:'The camera is busy in another app. Close other camera apps and retry.'};
+    $('err').textContent=`Could not start (${e.name}): ${tips[e.name]||e.message} · page: ${location.protocol}//${location.host||'(local file)'}`;
+  }
+};
+}
+</script>
+</body>
+</html>
