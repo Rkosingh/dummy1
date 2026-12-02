@@ -46,7 +46,7 @@ dialog label{display:block;margin:10px 0 4px}
   </div>
   <div class="raw">
     <div class="pill"><span class="dot" id="dot"></span><span id="magst">compass: waiting</span></div>
-    <div id="rawc">raw compass: --</div>
+    <div id="rawc">compass: --</div>
     <div id="diff">compass − gyro: --</div>
   </div>
 </div>
@@ -88,13 +88,15 @@ const cv=$('cv'),ctx=cv.getContext('2d');
 const video=document.createElement('video');video.playsInline=true;video.muted=true;
 const D=Math.PI/180,wrap=a=>((a%360)+360)%360,sdiff=(a,b)=>((a-b+540)%360)-180;
 const PTS=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
-let gyroH=null,compH=null,offset=null,offSrc='',tilt=false,usingFallback=false;
+let gyroH=null,compH=null,compTop=null,offset=null,offSrc='',tilt=false,usingFallback=false;
 const deltas=[];             // recent (compass − gyro) samples {t,d}
 let magState='waiting',base=null;   // base: slow-moving clean (compass − gyro)
 
 // camera direction (heading) from a device->world rotation matrix (ENU world)
+let lastTop=null;
 function headingFromQuat(q){
   const [x,y,z,w]=q;
+  lastTop=wrap(Math.atan2(2*(x*y-z*w),1-2*(x*x+z*z))/D);
   // third column of R = device Z axis in world; camera looks along −Z
   const r02=2*(x*z+y*w), r12=2*(y*z-x*w), r22=1-2*(x*x+y*y);
   let vx=-r02,vy=-r12; tilt=Math.abs(r22)>0.9;
@@ -125,11 +127,12 @@ function judgeCompass(){
   if(deltas.length<8){magState='waiting';return;}
   const st=circStats(deltas.map(o=>o.d));
   if(st.sd>3){magState='unstable';return;}
+  if(offset==null&&deltas.length>=20&&st.sd<2){offset=st.mean;offSrc='compass (auto)';base=st.mean;note('North set automatically from the compass');}
   if(base==null) base=st.mean;
   if(Math.abs(sdiff(st.mean,base))>6){magState='disturbed';return;}
   magState='clean'; base=wrap(base+0.02*sdiff(st.mean,base));
   // gentle drift correction only from clean, agreeing compass data
-  if(magState==='clean'&&offset!=null&&$('auto').checked&&offSrc!=='manual'){
+  if(magState==='clean'&&offset!=null&&$('auto').checked&&offSrc.startsWith('compass')){
     offset=wrap(offset+0.01*sdiff(st.mean,offset));
   }
 }
@@ -142,7 +145,7 @@ async function startSensors(){
       rel.onerror=e=>note('Gyro sensor error: '+e.error.name);
       rel.start();
       const abs=new AbsoluteOrientationSensor({frequency:30,referenceFrame:'device'});
-      abs.onreading=()=>onCompass(headingFromQuat(abs.quaternion));
+      abs.onreading=()=>{const h=headingFromQuat(abs.quaternion);compTop=wrap(lastTop+(+$('decl').value||0));onCompass(h);};
       abs.onerror=e=>{$('magst').textContent='compass unavailable';};
       abs.start();
       return;
@@ -206,9 +209,9 @@ function hud(){
   const h=heading();
   $('hd').firstChild.nodeValue=h==null?'--':h.toFixed(1)+'°';
   $('card').textContent=h==null?'':PTS[Math.round(h/22.5)%16];
-  $('src').textContent=offset==null?'Point at north and tap “Camera faces north now”, or use the compass':
+  $('src').textContent=offset==null?'Waiting for a steady compass reading… (or tap “Camera faces north now”)':
     `north set by ${offSrc}${tilt?' · phone flat: using top edge':''}`;
-  $('rawc').textContent='raw compass: '+(compH==null?'--':compH.toFixed(1)+'°');
+  $('rawc').textContent='compass, top edge: '+(compTop==null?'--':compTop.toFixed(1)+'°')+' · camera: '+(compH==null?'--':compH.toFixed(1)+'°');
   const st=deltas.length?circStats(deltas.map(o=>o.d)):null;
   $('diff').textContent='compass − app: '+(st&&offset!=null?sdiff(st.mean,offset).toFixed(1)+'°':'--');
   const map={clean:['var(--ok)','compass clean'],unstable:['var(--bad)','compass unstable (ignored)'],disturbed:['var(--bad)','compass disturbed (ignored)'],waiting:['var(--warn)','compass: waiting']};
