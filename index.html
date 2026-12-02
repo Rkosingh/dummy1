@@ -51,6 +51,7 @@ dialog label{display:block;margin:10px 0 4px}
   </div>
   <div class="raw">
     <div class="pill"><span class="dot" id="dot"></span><span id="magst">compass: waiting</span></div>
+    <div style="opacity:.6">v4</div>
     <div id="rawc">compass: --</div>
     <div id="diff">compass − gyro: --</div>
   </div>
@@ -234,7 +235,7 @@ function note(t,ms=2600){const m=$('msg');m.textContent=t;m.style.display='block
 // ---- controls ----
 $('bNorth').onclick=()=>{if(gyroH==null)return note('Sensors not ready yet');offset=wrap(-gyroH);offSrc='manual';note('North locked to this direction');};
 function calibrate(){
-  const cal=$('cal');cal.hidden=false;$('calB').hidden=true;$('bRec').disabled=true;
+  const cal=$('cal');cal.hidden=false;cal.style.display='';$('calB').hidden=true;$('bRec').disabled=true;
   $('calT').textContent='Calibrating north';$('calP').textContent='Keep the phone away from magnets, speakers, laptops and metal furniture. Hold it steady.';
   const t0=performance.now(),samples=[];
   const iv=setInterval(()=>{
@@ -249,10 +250,11 @@ function calibrate(){
       $('calP').textContent=`Readings varied by ±${st.sd.toFixed(1)}°. Move away from metal or magnets and try again.`;$('calB').hidden=false;return;}
     offset=st.mean;offSrc='compass';base=st.mean;$('calN').textContent='✓';
     $('calT').textContent=`North locked (±${st.sd.toFixed(1)}°)`;$('calP').textContent='You can now go near metal. Tap Record when ready.';
-    $('bRec').disabled=false;setTimeout(()=>cal.hidden=true,1500);
+    $('bRec').disabled=false;setTimeout(()=>{cal.hidden=true;cal.style.display='none';},1500);
   },50);
 }
 $('bCompass').onclick=calibrate;
+$('cal').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON'&&$('calN').textContent.match(/[✓✕!]/)){$('cal').hidden=true;$('cal').style.display='none';}});
 $('calRetry').onclick=calibrate;
 $('calSkip').onclick=()=>{$('cal').hidden=true;$('bRec').disabled=false;note('Point the camera at north and tap “Camera faces north now”',4000);};
 $('bNorth').addEventListener('click',()=>{$('bRec').disabled=false;});
