@@ -31,6 +31,10 @@ button[disabled]{opacity:.4}
 #start p{max-width:34em;opacity:.85;margin:0 auto 18px}
 #start button{background:#fff;color:#000;font-size:17px;padding:0 26px}
 #msg{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:#000c;padding:12px 16px;border-radius:12px;max-width:88vw;text-align:center;display:none}
+#cal{position:fixed;inset:0;display:grid;place-items:center;background:#000b;padding:24px;text-align:center}
+.calbox{max-width:30em}.calbox h2{margin:14px 0 6px;font-size:24px}.calbox p{opacity:.9;margin:0 0 14px}
+.ring{width:110px;height:110px;margin:auto;border-radius:50%;border:6px solid #fbbf24;display:grid;place-items:center;font:700 44px system-ui}
+#bRec[disabled]{opacity:.35}
 dialog{background:#111;color:#fff;border:1px solid #333;border-radius:14px;max-width:92vw}
 dialog input{font-size:16px;width:7em;padding:8px;border-radius:8px;border:1px solid #555;background:#000;color:#fff}
 dialog label{display:block;margin:10px 0 4px}
@@ -53,12 +57,20 @@ dialog label{display:block;margin:10px 0 4px}
 
 <div class="bar" id="bar" hidden>
   <button id="bNorth">Camera faces north now</button>
-  <button id="bCompass">Set north from compass</button>
+  <button id="bCompass">Recalibrate north</button>
   <button id="bSet">Settings</button>
   <button id="bRec" class="rec">● Record</button>
 </div>
 
 <div id="msg"></div>
+<div id="cal" hidden>
+  <div class="calbox">
+    <div class="ring"><span id="calN">3</span></div>
+    <h2 id="calT">Calibrating north</h2>
+    <p id="calP">Keep the phone away from magnets, speakers, laptops and metal furniture. Hold it steady.</p>
+    <div id="calB" hidden><button id="calRetry">Try again</button> <button id="calSkip">Skip — I'll set north manually</button></div>
+  </div>
+</div>
 
 <div id="start">
   <div>
@@ -127,7 +139,6 @@ function judgeCompass(){
   if(deltas.length<8){magState='waiting';return;}
   const st=circStats(deltas.map(o=>o.d));
   if(st.sd>3){magState='unstable';return;}
-  if(offset==null&&deltas.length>=20&&st.sd<2){offset=st.mean;offSrc='compass (auto)';base=st.mean;note('North set automatically from the compass');}
   if(base==null) base=st.mean;
   if(Math.abs(sdiff(st.mean,base))>6){magState='disturbed';return;}
   magState='clean'; base=wrap(base+0.02*sdiff(st.mean,base));
@@ -209,7 +220,7 @@ function hud(){
   const h=heading();
   $('hd').firstChild.nodeValue=h==null?'--':h.toFixed(1)+'°';
   $('card').textContent=h==null?'':PTS[Math.round(h/22.5)%16];
-  $('src').textContent=offset==null?'Waiting for a steady compass reading… (or tap “Camera faces north now”)':
+  $('src').textContent=offset==null?'North not set':
     `north set by ${offSrc}${tilt?' · phone flat: using top edge':''}`;
   $('rawc').textContent='compass, top edge: '+(compTop==null?'--':compTop.toFixed(1)+'°')+' · camera: '+(compH==null?'--':compH.toFixed(1)+'°');
   const st=deltas.length?circStats(deltas.map(o=>o.d)):null;
@@ -221,20 +232,29 @@ function note(t,ms=2600){const m=$('msg');m.textContent=t;m.style.display='block
 
 // ---- controls ----
 $('bNorth').onclick=()=>{if(gyroH==null)return note('Sensors not ready yet');offset=wrap(-gyroH);offSrc='manual';note('North locked to this direction');};
-$('bCompass').onclick=()=>{
-  if(compH==null)return note('No compass data on this device');
-  note('Hold still for 2 seconds…',2200);
+function calibrate(){
+  const cal=$('cal');cal.hidden=false;$('calB').hidden=true;$('bRec').disabled=true;
+  $('calT').textContent='Calibrating north';$('calP').textContent='Keep the phone away from magnets, speakers, laptops and metal furniture. Hold it steady.';
   const t0=performance.now(),samples=[];
   const iv=setInterval(()=>{
+    const el=(performance.now()-t0)/1000;$('calN').textContent=Math.max(0,Math.ceil(3-el));
     if(compH!=null&&gyroH!=null) samples.push(sdiff(compH,gyroH));
-    if(performance.now()-t0>2000){
-      clearInterval(iv);
-      const st=circStats(samples);
-      if(samples.length<10||st.sd>2.5) note(`Compass too unsteady (±${st.sd.toFixed(1)}°). Move away from metal and try again.`,4000);
-      else{offset=st.mean;offSrc='compass';note(`North set from compass (±${st.sd.toFixed(1)}°)`);}
-    }
+    if(el<3) return;
+    clearInterval(iv);
+    const st=samples.length?circStats(samples):{sd:99};
+    if(compH==null){$('calN').textContent='!';$('calT').textContent='No compass on this device';$('calP').textContent='Set north manually instead.';$('calB').hidden=false;return;}
+    if(samples.length<30||st.sd>2){
+      $('calN').textContent='✕';$('calT').textContent='Compass not steady';
+      $('calP').textContent=`Readings varied by ±${st.sd.toFixed(1)}°. Move away from metal or magnets and try again.`;$('calB').hidden=false;return;}
+    offset=st.mean;offSrc='compass';base=st.mean;$('calN').textContent='✓';
+    $('calT').textContent=`North locked (±${st.sd.toFixed(1)}°)`;$('calP').textContent='You can now go near metal. Tap Record when ready.';
+    $('bRec').disabled=false;setTimeout(()=>cal.hidden=true,1500);
   },50);
-};
+}
+$('bCompass').onclick=calibrate;
+$('calRetry').onclick=calibrate;
+$('calSkip').onclick=()=>{$('cal').hidden=true;$('bRec').disabled=false;note('Point the camera at north and tap “Camera faces north now”',4000);};
+$('bNorth').addEventListener('click',()=>{$('bRec').disabled=false;});
 $('bSet').onclick=()=>{$('known').value='';$('dlg').showModal();};
 $('dlg').addEventListener('close',()=>{
   if($('dlg').returnValue!=='ok')return;
@@ -268,6 +288,7 @@ $('go').onclick=async()=>{
     video.srcObject=s;await video.play();
     $('start').remove();$('hud').hidden=false;$('bar').hidden=false;
     requestAnimationFrame(frame);
+    setTimeout(calibrate,800);
     setTimeout(()=>{if(gyroH==null)note('No motion sensor readings. Check that motion sensors are allowed for this site.',5000);},2500);
   }catch(e){
     const tips={
